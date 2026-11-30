@@ -51,6 +51,37 @@ Each run writes `<profile>.wav` files to a new `out/<YYYYMMDD-HHMMSS>/`
 directory (change the parent with `--out-dir`). A failing profile does not stop
 the others; the exit code is 1 if any failed.
 
+### Change the speaker
+
+| Speaker | Pitch | Formants |
+| --- | --- | --- |
+| `deep` | -3 semitones | x0.93 |
+| `bright` | +3 semitones | x1.07 |
+| `masculine` | down to 110 Hz, at most -9 semitones | down to x0.87 |
+| `feminine` | up to 195 Hz, at most +9 semitones | up to x1.13 |
+
+`masculine` never raises the pitch and `feminine` never lowers it. Their formants
+move less when the shift is under 6 semitones.
+
+```sh
+uv run tts transform out/hola.wav --speaker deep --out out/hola-deep.wav
+uv run tts transform out/hola.wav --speaker all  # out/hola-<speaker>.wav for each one
+uv run tts say ar --text "Hola" --out out/hola-bright.wav --speaker bright
+uv run tts compare --text "Hola" --speaker feminine
+```
+
+Tip: generating is slow and transforming is not, so generate once with `say` and
+then run `transform`. With `--speaker all`, `--out` is an optional directory (by
+default, the one of the source) and existing alternatives are replaced. `compare --speaker` names its files
+`<profile>-<speaker>.wav`.
+
+Output with `--speaker` is reproducible: the same source and speaker give
+identical audio (with the same seed for `say` and `compare`).
+
+A speaker of the voice's own sex changes it little or not at all, `masculine` and
+`feminine` are capped at 9 semitones, and `deep` is barely noticeable on very low
+voices.
+
 ## Testing accents
 
 1. Record every speaker the same way: 10-30 s of spontaneous speech, one
@@ -82,3 +113,6 @@ Peak MLX memory was 10.0 GB. Loading the model took 5-41 s.
 
 The S2-Pro weights are under the Fish Audio Research License; this is a
 non-commercial experiment. Only clone voices with the speaker's consent.
+
+Speaker transformations use parselmouth, which is GPLv3; this matters if the
+project is distributed.

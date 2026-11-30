@@ -35,9 +35,9 @@ def test_transcribe(monkeypatch):
 
 
 def test_imports_are_lazy():
-    """Importing the CLI does not import mlx."""
+    """Importing the CLI does not import mlx or parselmouth."""
     code = (
-        "import sys, tts.cli, tts.transcribe, tts.synth;"
-        "sys.exit(any(m.split('.')[0].startswith('mlx') for m in sys.modules))"
+        "import sys, tts.cli, tts.transcribe, tts.synth, tts.speakers;"
+        "sys.exit(any(m.startswith(('mlx', 'parselmouth')) for m in sys.modules))"
     )
     assert subprocess.run([sys.executable, "-c", code]).returncode == 0

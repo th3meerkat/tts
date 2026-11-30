@@ -1,10 +1,10 @@
 [project]
 name = "tts"
-version = "0.0.1"
+version = "0.0.2"
 description = "Zero-shot voice cloning experiment for Latin American Spanish accents"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
-dependencies = ["mlx-audio==0.6.8", "numpy"]
+dependencies = ["mlx-audio==0.6.8", "numpy", "praat-parselmouth==0.4.7"]
 
 [project.scripts]
 tts = "tts.cli:main"

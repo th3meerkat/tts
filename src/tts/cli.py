@@ -2,6 +2,7 @@
 
 import argparse
 import sys
+import tempfile
 from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
@@ -15,12 +16,15 @@ from tts.profiles import (
     list_profiles,
     load_profile,
 )
+from tts.speakers import SPEAKERS, transform
 from tts.synth import Synthesizer, validate_text
 from tts.transcribe import transcribe
+from tts.wavfile import is_wav, validate_output
 
 MIN_RECOMMENDED_SECONDS = 5
 MAX_RECOMMENDED_SECONDS = 30
 DEFAULT_SEED = 42
+ALL_SPEAKERS = "all"
 DEFAULT_OUT_DIR = Path("out")
 
 
@@ -65,28 +69,46 @@ def _parse_seed(text: str) -> int:
     return seed
 
 
-def _validate_output(path: Path) -> None:
-    """Reject output paths that are not WAV files."""
-    if path.suffix.lower() != ".wav":
-        raise TtsError(f"output must end in .wav: {path}")
-    if path.is_dir():
-        raise TtsError(f"output is a directory: {path}")
+def _print_output(path: Path, duration: float) -> None:
+    """Print the path and duration of a generated file."""
+    print(f"Output: {path} ({duration:.1f}s)", flush=True)
 
 
 def _speak(
-    synthesizer: Synthesizer, profile: Profile, text: str, seed: int, dest: Path
+    synthesizer: Synthesizer, profile: Profile, args: argparse.Namespace, dest: Path
 ) -> None:
-    """Synthesize a text and print the output path and duration."""
-    duration = synthesizer.synthesize(profile, text, seed, dest)
-    print(f"Output: {dest} ({duration:.1f}s)", flush=True)
+    """Synthesize the requested text, transforming the speaker if asked to."""
+    if args.speaker is None:
+        duration = synthesizer.synthesize(profile, args.text, args.seed, dest)
+    else:
+        with tempfile.TemporaryDirectory(prefix="tts-") as temp:
+            raw = Path(temp) / "raw.wav"
+            synthesizer.synthesize(profile, args.text, args.seed, raw)
+            duration = transform(raw, dest, args.speaker)
+    _print_output(dest, duration)
+
+
+def _run_transform(args: argparse.Namespace) -> None:
+    """Handle the `transform` subcommand."""
+    if args.speaker != ALL_SPEAKERS:
+        if args.out is None:
+            raise TtsError(f"--out is required unless --speaker is {ALL_SPEAKERS}")
+        _print_output(args.out, transform(args.source, args.out, args.speaker))
+        return
+    directory = args.source.parent if args.out is None else args.out
+    if is_wav(directory) or (directory.exists() and not directory.is_dir()):
+        raise TtsError(f"--out must be a directory with --speaker {ALL_SPEAKERS}")
+    for speaker in SPEAKERS:
+        dest = directory / f"{args.source.stem}-{speaker}.wav"
+        _print_output(dest, transform(args.source, dest, speaker))
 
 
 def _run_say(args: argparse.Namespace) -> None:
     """Handle the `say` subcommand."""
     validate_text(args.text)
-    _validate_output(args.out)
+    validate_output(args.out)
     profile = load_profile(args.name, args.profiles_dir)
-    _speak(Synthesizer(), profile, args.text, args.seed, args.out)
+    _speak(Synthesizer(), profile, args, args.out)
 
 
 def _load_valid_profiles(names: Sequence[str], profiles_dir: Path) -> list[Profile]:
@@ -128,10 +150,11 @@ def _run_compare(args: argparse.Namespace) -> int:
     if profiles:
         run_dir = _create_run_dir(args.out_dir)
         synthesizer = Synthesizer()
+        suffix = f"-{args.speaker}" if args.speaker else ""
         for profile in profiles:
-            dest = run_dir / f"{profile.name}.wav"
+            dest = run_dir / f"{profile.name}{suffix}.wav"
             try:
-                _speak(synthesizer, profile, args.text, args.seed, dest)
+                _speak(synthesizer, profile, args, dest)
                 succeeded += 1
             except (TtsError, OSError) as error:
                 _print_error(f"{profile.name}: {error}")
@@ -153,10 +176,29 @@ def _add_profile_command(subparsers: argparse._SubParsersAction) -> None:
     parser.set_defaults(handler=_run_profile)
 
 
+def _add_speakers_help(parser: argparse.ArgumentParser) -> None:
+    """List every speaker with its description at the end of the help."""
+    width = max(map(len, SPEAKERS))
+    lines = [f"  {name:<{width}}  {text}" for name, text in SPEAKERS.items()]
+    parser.formatter_class = argparse.RawDescriptionHelpFormatter
+    parser.epilog = "\n".join(["speakers:", *lines])
+
+
+def _add_speaker_argument(parser: argparse.ArgumentParser) -> None:
+    """Add the option that selects a speaker transformation."""
+    parser.add_argument(
+        "--speaker",
+        choices=SPEAKERS,
+        help="voice transformation (see the list below)",
+    )
+    _add_speakers_help(parser)
+
+
 def _add_synthesis_arguments(parser: argparse.ArgumentParser) -> None:
     """Add the arguments shared by the commands that speak a text."""
     parser.add_argument("--text", required=True, metavar="T")
     parser.add_argument("--seed", type=_parse_seed, default=DEFAULT_SEED, metavar="N")
+    _add_speaker_argument(parser)
 
 
 def _add_say_command(subparsers: argparse._SubParsersAction) -> None:
@@ -181,9 +223,33 @@ def _add_compare_command(subparsers: argparse._SubParsersAction) -> None:
     parser.set_defaults(handler=_run_compare)
 
 
+def _add_transform_command(subparsers: argparse._SubParsersAction) -> None:
+    """Register the `transform` subcommand."""
+    parser = subparsers.add_parser(
+        "transform", help="change the speaker of an existing WAV file"
+    )
+    parser.add_argument("source", type=Path, metavar="SOURCE")
+    parser.add_argument(
+        "--speaker",
+        choices=[*SPEAKERS, ALL_SPEAKERS],
+        required=True,
+        help=f"voice transformation (see the list below), or {ALL_SPEAKERS} of them",
+    )
+    _add_speakers_help(parser)
+    parser.add_argument(
+        "--out",
+        type=Path,
+        metavar="PATH",
+        help=f"output .wav file; with {ALL_SPEAKERS}, an optional output directory "
+        "(default: next to SOURCE), with files named SOURCE-<speaker>.wav",
+    )
+    parser.set_defaults(handler=_run_transform)
+
+
 def _build_parser() -> argparse.ArgumentParser:
     """Build the parser; each subcommand sets its own `handler`."""
     parser = argparse.ArgumentParser(prog="tts")
+    _add_speakers_help(parser)
     parser.add_argument(
         "--profiles-dir", type=Path, default=DEFAULT_PROFILES_DIR, metavar="DIR"
     )
@@ -191,6 +257,7 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_profile_command(subparsers)
     _add_say_command(subparsers)
     _add_compare_command(subparsers)
+    _add_transform_command(subparsers)
     return parser
 
 

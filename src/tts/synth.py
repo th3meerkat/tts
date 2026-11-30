@@ -1,15 +1,14 @@
 """Speech synthesis through Fish Audio S2-Pro on MLX."""
 
-import os
 from pathlib import Path
 
 from tts.errors import TtsError
 from tts.profiles import Profile
+from tts.wavfile import MIN_PEAK, atomic_wav
 
 TTS_MODEL = "mlx-community/fish-audio-s2-pro-8bit"
 MAX_TOKENS = 1024  # about 21.5 tokens per second of audio
 MAX_TEXT_CHARS = 400
-MIN_PEAK = 0.001
 
 
 def validate_text(text: str) -> None:
@@ -73,10 +72,6 @@ class Synthesizer:
         if np.abs(audio).max() < MIN_PEAK:
             raise TtsError("the model produced silent audio")
 
-        temp = dest.with_name(f".{dest.stem}.{os.getpid()}.tmp.wav")
-        try:
+        with atomic_wav(dest) as temp:
             write(str(temp), audio, sample_rate)
-            os.replace(temp, dest)
-        finally:
-            temp.unlink(missing_ok=True)
         return len(audio) / sample_rate
