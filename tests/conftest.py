@@ -7,6 +7,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+pytest_plugins = ["web_support"]  # fixtures of the web tests
+
 
 class FakeTranscriber:
     """Callable transcriber that records its calls and returns fixed text."""

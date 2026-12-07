@@ -4,7 +4,8 @@ from pathlib import Path
 
 from tts.errors import TtsError
 from tts.profiles import Profile
-from tts.wavfile import MIN_PEAK, atomic_wav
+from tts.files import atomic_path
+from tts.wavfile import MIN_PEAK
 
 TTS_MODEL = "mlx-community/fish-audio-s2-pro-8bit"
 MAX_TOKENS = 1024  # about 21.5 tokens per second of audio
@@ -14,11 +15,13 @@ MAX_TEXT_CHARS = 400
 def validate_text(text: str) -> None:
     """Reject blank text and text too long for a single generation."""
     if not text.strip():
-        raise TtsError("text is blank")
+        raise TtsError("text is blank", "text_blank")
     if len(text) > MAX_TEXT_CHARS:
         raise TtsError(
             f"text has {len(text)} characters; "
-            f"split it into parts of at most {MAX_TEXT_CHARS}"
+            f"split it into parts of at most {MAX_TEXT_CHARS}",
+            "text_too_long",
+            {"length": len(text), "max": MAX_TEXT_CHARS},
         )
 
 
@@ -52,7 +55,11 @@ class Synthesizer:
         try:
             ref_audio = load_audio(str(profile.ref_audio), sample_rate=sample_rate)
         except Exception as error:  # decoders raise library-specific errors
-            raise TtsError(f"could not read {profile.ref_audio}: {error}") from error
+            raise TtsError(
+                f"could not read {profile.ref_audio}: {error}",
+                "synthesis_failed",
+                {"reason": "reference_unreadable"},
+            ) from error
         results = list(
             self._model.generate(
                 text=text,
@@ -62,16 +69,29 @@ class Synthesizer:
             )
         )
         if any(r.token_count >= _token_budget(r.prompt["tokens"]) for r in results):
-            raise TtsError("output was truncated; rephrase the text or change the seed")
+            raise TtsError(
+                "output was truncated; rephrase the text or change the seed",
+                "output_truncated",
+            )
         chunks = [np.array(result.audio.astype(mx.float32)) for result in results]
         audio = np.concatenate(chunks) if chunks else np.array([])
         if audio.size == 0:
-            raise TtsError("the model produced no audio")
+            raise TtsError(
+                "the model produced no audio", "synthesis_failed", {"reason": "empty"}
+            )
         if not np.isfinite(audio).all():
-            raise TtsError("the model produced invalid samples")
+            raise TtsError(
+                "the model produced invalid samples",
+                "synthesis_failed",
+                {"reason": "invalid_samples"},
+            )
         if np.abs(audio).max() < MIN_PEAK:
-            raise TtsError("the model produced silent audio")
+            raise TtsError(
+                "the model produced silent audio",
+                "synthesis_failed",
+                {"reason": "silent"},
+            )
 
-        with atomic_wav(dest) as temp:
+        with atomic_path(dest) as temp:
             write(str(temp), audio, sample_rate)
         return len(audio) / sample_rate

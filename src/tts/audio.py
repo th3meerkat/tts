@@ -21,10 +21,18 @@ def parse_timestamp(text: str) -> float:
     """Convert "SS[.s]", "MM:SS[.s]" or "HH:MM:SS[.s]" to seconds."""
     match = _TIMESTAMP.fullmatch(text)
     if match is None:
-        raise TtsError(f"invalid timestamp: {text!r} (use SS, MM:SS or HH:MM:SS)")
+        raise TtsError(
+            f"invalid timestamp: {text!r} (use SS, MM:SS or HH:MM:SS)",
+            "invalid_timestamp",
+            {"value": text},
+        )
     hours, minutes, seconds = match.groups()
     if (minutes and float(seconds) >= 60) or (hours and int(minutes) >= 60):
-        raise TtsError(f"invalid timestamp: {text!r} (component over 59)")
+        raise TtsError(
+            f"invalid timestamp: {text!r} (component over 59)",
+            "invalid_timestamp",
+            {"value": text},
+        )
     return int(hours or 0) * 3600 + int(minutes or 0) * 60 + float(seconds)
 
 
@@ -39,9 +47,17 @@ def _run_tool(command: list[str], path: Path) -> str:
             errors="replace",
         )
     except FileNotFoundError as error:
-        raise TtsError(f"{command[0]} not found; install ffmpeg first") from error
+        raise TtsError(
+            f"{command[0]} not found; install ffmpeg first",
+            "ffmpeg_missing",
+            {"tool": command[0]},
+        ) from error
     if result.returncode != 0:
-        raise TtsError(f"could not decode {path}: {result.stderr.strip()}")
+        raise TtsError(
+            f"could not decode {path}: {result.stderr.strip()}",
+            "undecodable_audio",
+            {"file": path.name},
+        )
     return result.stdout
 
 
@@ -53,7 +69,11 @@ def get_duration(path: Path) -> float:
     try:
         return float(output)
     except ValueError as error:
-        raise TtsError(f"could not decode {path}: unknown duration") from error
+        raise TtsError(
+            f"could not decode {path}: unknown duration",
+            "undecodable_audio",
+            {"file": path.name},
+        ) from error
 
 
 def _get_peak(path: Path) -> int:
@@ -68,22 +88,41 @@ def extract_segment(
 ) -> float:
     """Write source[start:end] to dest as mono 16-bit WAV; return its duration."""
     if not source.is_file():
-        raise TtsError(f"audio file not found: {source}")
+        raise TtsError(
+            f"audio file not found: {source}", "audio_not_found", {"file": source.name}
+        )
     if source.suffix.lower() not in SUPPORTED_EXTENSIONS:
-        raise TtsError(f"unsupported audio extension: {source} (use .wav or .mp3)")
+        raise TtsError(
+            f"unsupported audio extension: {source} (use .wav or .mp3)",
+            "unsupported_audio",
+            {"extension": source.suffix, "supported": list(SUPPORTED_EXTENSIONS)},
+        )
     total = get_duration(source)
     start = 0.0 if start is None else start
     end = total if end is None else end
+    params = {"start": start, "end": end, "duration": round(total, 3)}
     if start < 0:
-        raise TtsError(f"start must not be negative: {start:g}")
+        raise TtsError(
+            f"start must not be negative: {start:g}", "segment_out_of_range", params
+        )
     if start >= end:
-        raise TtsError(f"start ({start:g}s) must be before end ({end:g}s)")
+        raise TtsError(
+            f"start ({start:g}s) must be before end ({end:g}s)",
+            "segment_out_of_range",
+            params,
+        )
     if end > total + END_TOLERANCE:
-        raise TtsError(f"end ({end:g}s) is past the audio duration ({total:.2f}s)")
+        raise TtsError(
+            f"end ({end:g}s) is past the audio duration ({total:.2f}s)",
+            "segment_out_of_range",
+            params,
+        )
     if round(end - start, 6) < MIN_SEGMENT_SECONDS:
         raise TtsError(
             f"segment is too short: {end - start:.2f}s "
-            f"(minimum {MIN_SEGMENT_SECONDS:g}s)"
+            f"(minimum {MIN_SEGMENT_SECONDS:g}s)",
+            "segment_too_short",
+            {"length": round(end - start, 3), "minimum": MIN_SEGMENT_SECONDS},
         )
 
     command = ["ffmpeg", "-nostdin", "-v", "error", "-y"]
@@ -95,5 +134,5 @@ def extract_segment(
     command += ["-f", "wav", str(dest.absolute())]
     _run_tool(command, source)
     if _get_peak(dest) < MIN_PEAK:
-        raise TtsError(f"the selected segment of {source} is silent")
+        raise TtsError(f"the selected segment of {source} is silent", "segment_silent")
     return get_duration(dest)

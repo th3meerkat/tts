@@ -43,18 +43,36 @@ class Profile:
         try:
             text = self.ref_text_path.read_text(encoding="utf-8").strip()
         except UnicodeDecodeError as error:
-            raise TtsError(f"{self.ref_text_path} is not valid UTF-8") from error
+            raise TtsError(
+                f"{self.ref_text_path} is not valid UTF-8",
+                "profile_incomplete",
+                {"name": self.name, "file": self.ref_text_path.name},
+            ) from error
         if not text:
-            raise TtsError(f"{self.ref_text_path} is blank")
+            raise TtsError(
+                f"{self.ref_text_path} is blank",
+                "profile_incomplete",
+                {"name": self.name, "file": self.ref_text_path.name},
+            )
         return text
 
+    def read_metadata(self) -> dict | None:
+        """Return the content of profile.json, or None if it is unusable."""
+        try:
+            data = json.loads(self.metadata_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return data if isinstance(data, dict) else None
 
-def _get_profile(name: str, profiles_dir: Path) -> Profile:
+
+def get_profile(name: str, profiles_dir: Path) -> Profile:
     """Build the profile for a validated name, without touching the disk."""
     if _NAME.fullmatch(name) is None:
         raise TtsError(
             f"invalid profile name: {name!r} (use lowercase letters, digits, "
-            "'-' and '_', starting with a letter or digit)"
+            "'-' and '_', starting with a letter or digit)",
+            "invalid_profile_name",
+            {"name": name},
         )
     return Profile(name, profiles_dir / name)
 
@@ -65,18 +83,19 @@ def _build(
     start: float | None,
     end: float | None,
     transcriber: Callable[[Path], str],
+    source_name: str,
 ) -> None:
     """Write all the files of a profile into its directory."""
     profile.directory.mkdir()
     duration = extract_segment(audio, profile.ref_audio, start, end)
     text = transcriber(profile.ref_audio).strip()
     if not text:
-        raise TtsError(f"no speech was transcribed from {audio}")
+        raise TtsError(f"no speech was transcribed from {audio}", "no_speech")
     profile.ref_text_path.write_text(text + "\n", encoding="utf-8")
     start = start or 0.0
     metadata = {
         "name": profile.name,
-        "source": str(audio.resolve()),
+        "source": source_name,
         "start": start,
         "end": round(start + duration, 3) if end is None else end,
         "duration": duration,
@@ -108,27 +127,55 @@ def create_profile(
     profiles_dir: Path,
     force: bool,
     transcriber: Callable[[Path], str],
+    source_name: str | None = None,
 ) -> Profile:
-    """Create a profile atomically from a segment of an audio file."""
-    profile = _get_profile(name, profiles_dir)
-    if profile.directory.exists() and not force:
-        raise TtsError(f"profile already exists: {name} (use --force to replace it)")
+    """Create a profile atomically from a segment of an audio file.
+
+    profile.json records `source_name` as the source, or else the absolute
+    path of `audio`.
+    """
+    profile = get_profile(name, profiles_dir)
+    if not force:
+        ensure_absent(profile)
     profiles_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".tmp-", dir=profiles_dir) as temp:
         staged = Profile(name, Path(temp) / "new")
-        _build(staged, audio, start, end, transcriber)
+        source = source_name or str(audio.resolve())
+        _build(staged, audio, start, end, transcriber, source)
         _publish(staged.directory, profile.directory, Path(temp) / "old")
+    return profile
+
+
+def ensure_absent(profile: Profile) -> None:
+    """Reject a profile name that is already taken."""
+    if profile.directory.exists():
+        raise TtsError(
+            f"profile already exists: {profile.name} (delete it first to replace it)",
+            "profile_exists",
+            {"name": profile.name},
+        )
+
+
+def find_profile(name: str, profiles_dir: Path) -> Profile:
+    """Return a profile whose directory exists, usable or not."""
+    profile = get_profile(name, profiles_dir)
+    if not profile.directory.is_dir():
+        raise TtsError(
+            f"profile not found: {name}", "profile_not_found", {"name": name}
+        )
     return profile
 
 
 def load_profile(name: str, profiles_dir: Path) -> Profile:
     """Return an existing profile after checking that it is usable."""
-    profile = _get_profile(name, profiles_dir)
-    if not profile.directory.is_dir():
-        raise TtsError(f"profile not found: {name}")
+    profile = find_profile(name, profiles_dir)
     for path in (profile.ref_audio, profile.ref_text_path):
         if not path.is_file():
-            raise TtsError(f"profile {name} is missing {path.name}")
+            raise TtsError(
+                f"profile {name} is missing {path.name}",
+                "profile_incomplete",
+                {"name": name, "file": path.name},
+            )
     profile.read_ref_text()
     return profile
 
